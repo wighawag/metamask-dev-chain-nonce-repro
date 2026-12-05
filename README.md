@@ -32,6 +32,18 @@ After "Delete activity and nonce data" (Settings, Developer tools), on 13.60.0 w
 
 When the page passes the node's nonce itself in `eth_sendTransaction` (`PAGE_NONCE=1`), MetaMask signs with it and the transaction mines. So a dapp can work around it; the wallet's own nonce is the problem.
 
+## Also: reads through MetaMask answer from the old chain
+
+The same restart also leaves MetaMask answering READS from what it cached for the old chain. `cached-reads.spec.ts` asks MetaMask and the node the same questions (block 0's hash through `"earliest"` and `"0x0"`, the latest block, the account's nonce at `"pending"` and `"latest"` with the address lowercase and checksummed) before the restart, right after it, 5 s and 30 s later, and after "Delete activity and nonce data". Measured on 13.60.0 (and 13.56.0) on 2026-12-05:
+
+- **Block 0's hash** (`eth_getBlockByNumber("earliest")` and `("0x0")`): MetaMask keeps answering the OLD chain's genesis hash, most likely for as long as its latest block is still the old chain's. With no block mined since the restart it usually does not catch up (still the old hash 30 to 60 s later in 4 of 5 runs; the fifth answered the new hash at once); with 5 blocks mined (more than the old chain had) it answered the new hash at once in 5 runs and only after 30 s in the sixth. So a dapp cannot reliably detect the reset through the wallet: it has to ask the node directly. "Delete activity and nonce data" does not refresh it.
+- **The latest block** (`eth_blockNumber`): stays at the old chain's height. With no block mined it was still `0x2` on a chain at 0 after 60 s; with 5 blocks mined it moved to `0x5` within 30 s.
+- **The nonce at `"latest"`**: in the runs where the old account had a higher nonce, MetaMask answered the old chain's value (`0x1` on a chain at 0) right after the restart and 5 s later, and the node's value once its latest block had moved on.
+- **The nonce at `"pending"`**: a JavaScript number, not a hex string as JSON-RPC requires, in every run, before and after the restart and after the remedy ([#5845](https://github.com/MetaMask/metamask-extension/issues/5845), [#19183](https://github.com/MetaMask/metamask-extension/issues/19183), both closed as not planned). Its value after the restart was 0, 1 or 2 depending on the run, so not reliably the node's 0, and it kept it for as long as measured (up to 60 s) until "Delete activity and nonce data" made it 0.
+- **The address's case** (#19183's second point): no difference in any run; lowercase and checksummed got the same answers.
+
+The test states the expected behaviour (30 s after the restart, every read through MetaMask has the node's value), so it fails today; the number type is logged but not part of the verdict, since it is not about the restart. It runs twice, with 0 and with 5 blocks mined after the restart (`MINE_AFTER_RESTART` picks one), `SETTLE_MS` sets the 30 s (5000 at least).
+
 ## Expected
 
 MetaMask detects that the chain behind the network was reset and resynchronises from the node. The genesis hash changes on every such restart while the chain id does not: keying the locally tracked nonce and activity by (chain id, genesis hash), or checking block 0's hash when the RPC reconnects or when the latest block goes backwards, would detect it.
@@ -58,16 +70,16 @@ npx playwright install chromium
 npm test
 ```
 
-The test states the expected behaviour, so it FAILS while the bug is there (and passes once MetaMask resynchronises). Before its verdict it also applies the manual remedy and logs the two sends after it. It starts and restarts anvil itself (`anvil` on PATH, or `ANVIL=/path/to/anvil`). Options, as environment variables:
+`npm test` runs both specs (`cached-reads.spec.ts` twice), `npx playwright test repro` or `npx playwright test cached-reads` one of them. `repro.spec.ts` states the expected behaviour, so it FAILS while the bug is there (and passes once MetaMask resynchronises). Before its verdict it also applies the manual remedy and logs the two sends after it. It starts and restarts anvil itself (`anvil` on PATH, or `ANVIL=/path/to/anvil`). Options, as environment variables:
 
 - `METAMASK_VERSION` (default `13.60.0`; dappwright 2.13.20 recommends 13.56.0 and prints a warning for a newer one)
 - `ADDED_BY=wallet` (default: the user adds the network in MetaMask) or `site` (`wallet_addEthereumChain`; MetaMask 13.55+ then needs the site's account granted again before a send, [MetaMask/metamask-extension#47773](https://github.com/MetaMask/metamask-extension/issues/47773), which the test does)
-- `SENDS_BEFORE` (default 2), `MINE_AFTER_RESTART` (default 5), `WAIT_AFTER_RESTART_MS` (default 5000)
-- `PAGE_NONCE=1`: the page passes the node's nonce itself (the test then passes)
+- `SENDS_BEFORE` (default 2), `MINE_AFTER_RESTART` (default 5 for `repro.spec.ts`), `WAIT_AFTER_RESTART_MS` (default 5000), `SETTLE_MS` (default 30000, `cached-reads.spec.ts`)
+- `PAGE_NONCE=1`: the page passes the node's nonce itself (`repro.spec.ts` then passes)
 - `NODE_PORT` (default 8545), `PAGE_PORT` (default 3000), `HEADED=1`
 
 ## Files
 
 - `index.html`: the page. It talks to MetaMask through `window.ethereum` and to the node directly, to show what the node expects beside what MetaMask signed.
 - `serve.mjs`: serves the page, no dependencies.
-- `repro.spec.ts`, `playwright.config.ts`: the automated run.
+- `repro.spec.ts`: the stale nonce; `cached-reads.spec.ts`: the reads; `harness.ts`: what both share (anvil, MetaMask through dappwright, the page); `playwright.config.ts`.

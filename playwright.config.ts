@@ -3,7 +3,7 @@ import {defineConfig} from '@playwright/test';
 const PAGE_PORT = Number(process.env.PAGE_PORT || 3000);
 
 export default defineConfig({
-	testMatch: 'repro.spec.ts',
+	testMatch: '*.spec.ts',
 	workers: 1,
 	reporter: 'list',
 	use: {actionTimeout: 30_000},
