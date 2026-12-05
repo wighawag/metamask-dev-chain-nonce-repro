@@ -1,0 +1,16 @@
+{
+  "name": "metamask-dev-chain-nonce-repro",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "node": "anvil --chain-id 31337",
+    "serve": "node serve.mjs",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@tenkeylabs/dappwright": "2.13.20",
+    "playwright-core": "1.62.1"
+  }
+}

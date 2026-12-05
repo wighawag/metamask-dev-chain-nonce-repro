@@ -1,0 +1,117 @@
+<!doctype html>
+<html>
+	<head>
+		<meta charset="utf-8" />
+		<title>Wallet nonce after a dev chain restart</title>
+	</head>
+	<body>
+		<h1>Wallet nonce after a dev chain restart</h1>
+		<p>Node: <code id="rpc"></code>, chain id <code id="chain"></code></p>
+		<button id="connect">1. Connect</button>
+		<button id="add">2. Add and switch to the dev chain</button>
+		<button id="send">3. Send 1 wei</button>
+		<button id="grant">Connect again (MetaMask #47773)</button>
+		<button id="check">Compare nonces</button>
+		<pre id="log"></pre>
+		<script>
+			const params = new URLSearchParams(location.search);
+			const RPC = params.get('rpc') || 'http://127.0.0.1:8545';
+			const CHAIN_ID = Number(params.get('chainId') || 31337);
+			const CHAIN_HEX = '0x' + CHAIN_ID.toString(16);
+			document.getElementById('rpc').textContent = RPC;
+			document.getElementById('chain').textContent = CHAIN_ID;
+			const out = document.getElementById('log');
+			const log = (line) => {
+				out.textContent += line + '\n';
+				console.log(line);
+			};
+			let account;
+
+			// Straight to the node, never through the wallet.
+			async function node(method, params = []) {
+				const res = await fetch(RPC, {
+					method: 'POST',
+					headers: {'content-type': 'application/json'},
+					body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}),
+				});
+				const body = await res.json();
+				if (body.error) throw new Error(JSON.stringify(body.error));
+				return body.result;
+			}
+
+			async function connect() {
+				[account] = await ethereum.request({method: 'eth_requestAccounts'});
+				log('connected ' + account);
+			}
+
+			async function add() {
+				try {
+					await ethereum.request({
+						method: 'wallet_switchEthereumChain',
+						params: [{chainId: CHAIN_HEX}],
+					});
+				} catch (e) {
+					// MetaMask answers 4902 for an unknown chain, Rabby -32603
+					if (e.code !== 4902 && !/unrecognized chain/i.test(e.message)) throw e;
+					await ethereum.request({
+						method: 'wallet_addEthereumChain',
+						params: [
+							{
+								chainId: CHAIN_HEX,
+								chainName: 'Local dev chain',
+								nativeCurrency: {name: 'Ether', symbol: 'ETH', decimals: 18},
+								rpcUrls: [RPC],
+							},
+						],
+					});
+				}
+				log('wallet on chain ' + Number(await ethereum.request({method: 'eth_chainId'})));
+			}
+
+			// What the node expects next, what the wallet says it is, and the
+			// genesis hash, which changes on every restart while the id does not.
+			async function check() {
+				const [nodeNonce, walletNonce, genesis] = await Promise.all([
+					node('eth_getTransactionCount', [account, 'pending']),
+					ethereum.request({method: 'eth_getTransactionCount', params: [account, 'pending']}),
+					node('eth_getBlockByNumber', ['0x0', false]).then((b) => b.hash),
+				]);
+				log(`node nonce ${Number(nodeNonce)}, wallet-reported nonce ${Number(walletNonce)}, genesis ${genesis.slice(0, 10)}`);
+			}
+
+			async function send() {
+				const expected = Number(await node('eth_getTransactionCount', [account, 'latest']));
+				log(`sending, the node's nonce for the account is ${expected}`);
+				const hash = await ethereum.request({
+					method: 'eth_sendTransaction',
+					// ?nonce=node: the page passes the node's nonce itself, as viem does
+					params: [{from: account, to: '0x000000000000000000000000000000000000dEaD', value: '0x1', ...(params.get('nonce') === 'node' ? {nonce: '0x' + expected.toString(16)} : {})}],
+				});
+				const tx = await node('eth_getTransactionByHash', [hash]).catch(() => null);
+				const signed = tx ? Number(tx.nonce) : 'unknown (the node does not have it)';
+				log(`sent ${hash}: signed nonce ${signed}` + (tx && Number(tx.nonce) !== expected ? '  <-- STALE NONCE' : ''));
+				for (let i = 0; i < 10; i++) {
+					const receipt = await node('eth_getTransactionReceipt', [hash]).catch(() => null);
+					if (receipt) return log(`mined in block ${Number(receipt.blockNumber)}`);
+					await new Promise((r) => setTimeout(r, 500));
+				}
+				log('NOT MINED after 5 s');
+			}
+
+			// MetaMask 13.55+ refuses sends on a network the site added until the
+			// site's accounts are granted again (MetaMask/metamask-extension#47773).
+			async function grant() {
+				await ethereum.request({method: 'wallet_requestPermissions', params: [{eth_accounts: {}}]});
+				log('granted again');
+			}
+
+			const run = (f) => () =>
+				f().catch((e) => log('error: ' + (e.message || JSON.stringify(e)) + (e.data ? ' ' + JSON.stringify(e.data).slice(0, 300) : '')));
+			document.getElementById('connect').onclick = run(connect);
+			document.getElementById('add').onclick = run(add);
+			document.getElementById('send').onclick = run(send);
+			document.getElementById('grant').onclick = run(grant);
+			document.getElementById('check').onclick = run(check);
+		</script>
+	</body>
+</html>
